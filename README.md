@@ -52,8 +52,8 @@ python scripts/prepare_sme.py --dataset CodedHDR-SME-Video --scene scene21 --f0 
 python reconstruct_video.py --input chunks/scene21_f41_n7.npz --noise sensors/imx378.json --real --out out_scene21
 ```
 
-`prepare_sme.py` normalizes the readings with the calibration used for the paper results (per-pixel dark frame, per-colour black
-offset of the short photosites, measured exposure ratio; all stored in the dataset). The paper reconstructs 7-frame chunks.
+`prepare_sme.py` normalizes the readings with the black and white levels of the dataset and uses the exposure ratio measured from the
+captured data. Chunks of 7 frames are a good size for a 24 GB GPU.
 
 ## Outputs
 

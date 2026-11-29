@@ -1,9 +1,8 @@
 """Cut a chunk of frames from a video of the CodedHDR SME dataset into the input of reconstruct_video.py.
 
-The readings are normalized as for the paper results: the black level is the per-pixel dark mean (calibration/dark_mean_dn16.npy) at
-the long photosites and the dark mean minus a per-colour offset at the short photosites, and the exposure ratio is the measured one
-(both stored per video in meta.json, "preprocessing"). The crop is given in coordinates of the stored frame; it must start at an odd
-row and column so that the RGGB planes start on red.
+The readings are normalized with the black and white levels of meta.json, y = (DN12 - 257) / (4095 - 257), and the short readings
+get the exposure ratio measured from the captured data (exposure_ratio_measured). The crop is given in coordinates of the stored frame;
+it must start at an odd row and column so that the RGGB planes start on red.
 
 Output (.npz): meas_u16 / meas_scale [T, 4, h/2, w/2] readings of the R, G1, G2, B planes (1 = saturation, clipped at 0),
                amap [4, h/2, w/2] relative exposures (1 long, 1 / ratio short), meta (frames, ratio, duty, crop).
@@ -17,7 +16,6 @@ import os
 import numpy as np
 
 SHORT_4X4 = np.array([[1, 1, 0, 1], [0, 0, 0, 1], [0, 1, 1, 1], [0, 1, 0, 0]], bool)   # stored-frame (row, col) mod 4, BGGR
-NORM = 65520.0 - 4110.0                                                                    # 16-bit codes per unit reading
 PLANES = ((0, 0), (0, 1), (1, 0), (1, 1))                                                  # R, G1 (red rows), G2 (blue rows), B
 
 
@@ -40,22 +38,16 @@ def main():
     assert 0 <= a.f0 and a.f0 + a.n <= T, "frames out of range"
     raw = np.memmap(os.path.join(d, "coded_raw.bin"), dtype="<u2", mode="r", shape=(T, H, W))
 
-    pp = meta["preprocessing"]
-    ratio = float(pp["exposure_ratio_measured"])
+    ratio = float(meta["exposure_ratio_measured"])
     duty = meta["long_lines"] / meta["sensor_registers"]["0x0340"]                 # long exposure / frame interval
-    r0 = pp["dark_row_offset"]                                                       # row of the sensor where the frame starts
-    dark = np.load(os.path.join(a.dataset, pp["dark_frame"]))[r0 + y0:r0 + y0 + ch, x0:x0 + cw]
+    black, white = meta["black_level_dn12"], meta["white_level_dn12"]
     yy, xx = np.indices((ch, cw))
     short = SHORT_4X4[(y0 + yy) % 4, (x0 + xx) % 4]
-    ry, rx = (y0 + yy) % 2, (x0 + xx) % 2                                            # stored frame is BGGR: (1, 1) red, (0, 0) blue
-    off_r, off_g, off_b = pp["short_black_offset_dn16_rgb"]
-    off = np.where((ry == 1) & (rx == 1), off_r, np.where((ry == 0) & (rx == 0), off_b, off_g))
-    black = np.where(short, dark - off, dark)
 
     frames = list(range(a.f0, a.f0 + a.n))
     meas = np.empty((a.n, 4, ch // 2, cw // 2), np.float32)
     for k, t in enumerate(frames):
-        v = np.clip((raw[t, y0:y0 + ch, x0:x0 + cw].astype(np.float32) - black) / NORM, 0.0, 1.0)
+        v = np.clip((raw[t, y0:y0 + ch, x0:x0 + cw].astype(np.float32) / 16.0 - black) / (white - black), 0.0, 1.0)
         for c, (dy, dx) in enumerate(PLANES):
             meas[k, c] = v[dy::2, dx::2]
     amap = np.stack([np.where(short[dy::2, dx::2], 1.0 / ratio, 1.0) for dy, dx in PLANES]).astype(np.float32)
