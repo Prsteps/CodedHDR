@@ -6,6 +6,7 @@ The prior is a frozen, pretrained ImageNet diffusion model (ADM); nothing is tra
 
 - Paper: arXiv link coming soon
 - Real coded RAW videos (Sony IMX378, SME mode): [CodedHDR SME Video Dataset](https://huggingface.co/datasets/Prsteps/CodedHDR-SME-Video)
+- Rendered HDR videos with ground truth: [CodedHDR Rendered HDR Video Dataset](https://huggingface.co/datasets/Prsteps/CodedHDR-Rendered-Video)
 
 ## Setup
 
@@ -36,11 +37,25 @@ python reconstruct_image.py --input samples/image_sihdr117_zigzag_8bit.npz --out
 python reconstruct_video.py --input samples/video_sim_night_street_zigzag.npz --noise sensors/simulated_video.json --out out_video_sim
 
 # video, real capture (crop of the toy-gun video, Sony IMX378 in SME mode, exposure ratio 64.3)
-python reconstruct_video.py --input samples/video_real_imx378_toy_gun.npz --noise sensors/imx378.json --real --out out_video_real
+python reconstruct_video.py --input samples/video_real_imx378_toy_gun.npz --noise sensors/imx378.json --out out_video_real
 
 # PNG images of a result at several exposure values
 python scripts/view.py out_video_real/video_real_imx378_toy_gun_hqs.npy --frame 3 --ev 0 -3 --wb 2.4448 1.9576 --rotate
 ```
+
+## Images: from SI-HDR to the HDR reconstruction
+
+Download the RAW exposures of [SI-HDR](https://www.repository.cam.ac.uk/handle/1810/340049) (`raw.zip`; five CR2 files per scene),
+synthesize the coded frame of a scene, and reconstruct it:
+
+```bash
+python scripts/simulate_sihdr.py --raw-dir SI-HDR/raw/117 --scene 117 --out coded/image_sihdr117_zigzag_8bit.npz
+python reconstruct_image.py --input coded/image_sihdr117_zigzag_8bit.npz --out out_image
+```
+
+`simulate_sihdr.py` merges the five exposures into the reference HDR image, scales it, and synthesizes the long and short exposures
+(exposure ratio 64) with Poisson-Gaussian noise and an 8-bit quantizer on the zig-zag pattern. The noise is seeded by the scene
+name, so the image sample in `samples/` is exactly this output for scene 117.
 
 ## Real captures from the SME dataset
 
@@ -49,7 +64,7 @@ and reconstruct it:
 
 ```bash
 python scripts/prepare_sme.py --dataset CodedHDR-SME-Video --scene scene21 --f0 41 --n 7 --crop 1 661 1848 3392 --out chunks
-python reconstruct_video.py --input chunks/scene21_f41_n7.npz --noise sensors/imx378.json --real --out out_scene21
+python reconstruct_video.py --input chunks/scene21_f41_n7.npz --noise sensors/imx378.json --out out_scene21
 ```
 
 `prepare_sme.py` normalizes the readings with the black and white levels of the dataset and uses the exposure ratio measured from the
@@ -83,13 +98,13 @@ A coded frame is stored as the readings of its four colour planes and an exposur
 | Frozen ADM prior on 256 x 256 tiles; final noise-matched denoising step | `codedhdr/prior.py` |
 | Solver: K = 64 noise levels from 1 to 0.02, beta_K = 3000, 13 Adam steps per data step (Eqs. 7-8) | `reconstruct_image.py`, `reconstruct_video.py` |
 | Motion-aware long-exposure prediction along the backward RAFT flow (Eqs. 9-10), motion uncertainty, noise shared across frames | `codedhdr/motion.py`, `reconstruct_video.py` |
-| Real captures: temporal average along the flow and chroma steps | `codedhdr/postprocess.py` |
 | Calibrated noise models | `sensors/` |
 
 ```
 reconstruct_image.py      single coded frame -> HDR image
 reconstruct_video.py      chunk of coded frames -> HDR video
-codedhdr/                 likelihood, motion model, prior, initialization, post-processing
+codedhdr/                 likelihood, motion model, prior, initialization
+scripts/simulate_sihdr.py SI-HDR RAW exposures -> coded frame (image input)
 scripts/prepare_sme.py    SME dataset video -> input chunk
 scripts/view.py           reconstruction -> PNG images at given exposure values
 sensors/                  noise models (simulated frames, calibrated Sony IMX378)

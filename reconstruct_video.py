@@ -11,8 +11,7 @@ Steps (one function each below):
                    explain; short readings keep the static term of Eq. 3; saturated readings are one-sided bounds (Eq. 4)
   3. solve         K = 64 noise levels from sigma = 1 to 0.02; at each level a prior step (the frozen diffusion denoiser, Eq. 7)
                    and a data step (Adam on the likelihood plus beta_k ||x - x_prior||^2, Eq. 8), the noise shared by the frames
-  4. final step    the last estimate is denoised once more at the noise level of each reading (c = 1 simulated, c = 3 real)
-  5. postprocess   real captures only (--real): temporal average along the flow and two chroma steps (codedhdr/postprocess.py)
+  4. final step    the last estimate is denoised once more at the noise level of each reading
 
 Input  (.npz): meas_u16 / meas_scale [T, 4, h, w] readings of the R, G1, G2, B planes (1 = saturation), amap [4, h, w] relative
                exposures, meta (frames, ratio, duty = long exposure / frame interval).
@@ -20,7 +19,7 @@ Noise  (.json, --noise): the noise model of the readings: sensors/simulated_vide
                sensors/imx378.json (calibrated, Supp. D.2) for the real sensor.
 Output: OUT/<name>_hqs.npy [T, 4, h, w] linear camera radiance (the long exposure saturates at 1), OUT/<name>_hqs_info.json.
 
-usage: python reconstruct_video.py --input CHUNK.npz --noise sensors/NOISE.json --out OUT_DIR [--real] [--no-parity]
+usage: python reconstruct_video.py --input CHUNK.npz --noise sensors/NOISE.json --out OUT_DIR [--no-parity]
 """
 import argparse
 import json
@@ -36,7 +35,6 @@ from loguru import logger
 from codedhdr.initialization import DARK_FLOOR, classical_fill
 from codedhdr.likelihood import BatchLikelihood, MuLawBridge, expand
 from codedhdr.motion import MotionLikelihood, code_demod_grad, code_sign, fill_image, raft_back_flows
-from codedhdr.postprocess import dark_chroma_guard, short_chroma_fix, state_noise, temporal_average
 from codedhdr.prior import DiffusionPrior, load_adm
 
 SAT_LEVEL = 0.98                # readings at or above this are saturated (one-sided bounds)
@@ -55,13 +53,8 @@ def parse_args():
     ap.add_argument("--inner", type=int, default=13, help="Adam steps per data step")
     ap.add_argument("--lr", type=float, default=0.01, help="Adam learning rate")
     ap.add_argument("--no-parity", action="store_true", help="no penalty on pattern-periodic artifacts")
-    ap.add_argument("--real", action="store_true", help="real capture: final level c = 3, temporal average and the chroma steps")
-    ap.add_argument("--final-c", type=float, default=None, help="final denoising level in units of the predicted noise "
-                    "(default 1, or 3 with --real); 0 = no final step")
-    args = ap.parse_args()
-    if args.final_c is None:
-        args.final_c = 3.0 if args.real else 1.0
-    return args
+    ap.add_argument("--final-c", type=float, default=1.0, help="final denoising level in units of the predicted noise; 0 = no final step")
+    return ap.parse_args()
 
 
 def load_chunk(path, noise_path):
@@ -118,19 +111,6 @@ def solve(prior, lik, liks, z0, sign, parity_w, args):
     return x
 
 
-def postprocess_real(x, liks, flows, bridge, meas, amap, noise, wb, ratio):
-    """Step 5: temporal average of the state along the flow, then the two chroma steps on the colour planes."""
-    with torch.no_grad():
-        lin = bridge.to_linear(x).clamp(min=0)
-        x = temporal_average(x.float(), flows, state_noise(lin.float(), bridge, noise["sigma_read"], noise["shot_k"], ratio))
-        for t, one in enumerate(liks):
-            one.grad(x[t:t + 1])                                                 # rejection state on the final estimate
-        dropped = np.stack([one.dropped[0, 0].cpu().numpy() > 0 for one in liks])
-    est = expand(bridge.to_linear(x).clamp(min=0)).cpu().numpy().astype(np.float32)
-    est = short_chroma_fix(est, meas, amap)
-    return dark_chroma_guard(est, np.clip(meas, 0, None), amap, dropped, wb=(wb[0], wb[2]))
-
-
 def main():
     args = parse_args()
     os.makedirs(args.out, exist_ok=True)
@@ -168,15 +148,10 @@ def main():
     if args.final_c > 0:
         x = prior.noise_matched_final(x, (bridge.mu, bridge.x_max, noise["sigma_read"], noise["shot_k"]), c=args.final_c, ratio=ratio)
 
-    # 5. post-processing of real captures
-    if args.real:
-        est = postprocess_real(x, liks, flows, bridge, meas, amap, noise, wb, ratio)
-    else:
-        est = expand(bridge.to_linear(x).clamp(min=0)).cpu().numpy().astype(np.float32)
-
+    est = expand(bridge.to_linear(x).clamp(min=0)).cpu().numpy().astype(np.float32)
     np.save(os.path.join(args.out, f"{name}_hqs.npy"), est)
     json.dump(dict(input=os.path.basename(args.input), meta=meta, beta=args.beta, levels=args.levels, inner=args.inner,
-                   final_c=args.final_c, real=args.real, parity=parity, J=n_sub, seconds=round(time.time() - t1)),
+                   final_c=args.final_c, parity=parity, J=n_sub, seconds=round(time.time() - t1)),
               open(os.path.join(args.out, f"{name}_hqs_info.json"), "w"), indent=1)
     logger.info(f"reconstruction: {os.path.join(args.out, name + '_hqs.npy')} ({time.time() - t1:.0f} s)")
 

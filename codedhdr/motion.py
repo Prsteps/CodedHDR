@@ -210,7 +210,6 @@ class MotionLikelihood(CodedLikelihood):
         den = F.avg_pool2d(rl, 5, stride=1, padding=2, count_include_pad=False)
         g = g * (num / den.clamp(min=1e-6) < tt).to(E.dtype)
         self.misfit_u = (Rp / (Rp + TAU ** 2)).detach()
-        self.dropped = (rl * (1.0 - g)).detach()                    # long pixels out of the data term at the last call
         rho = E * g
         return 0.5 * (nl * rl * rho).sum()
 
