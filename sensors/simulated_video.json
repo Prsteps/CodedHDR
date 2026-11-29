@@ -1,0 +1,10 @@
+{
+ "_doc": "Noise constants of the video simulator (10-bit readings, black 50 DN, white 1023 DN, 5.91 e-/DN, read noise 1.8 e-) and its camera white balance, for the likelihood of the simulated chunks.",
+ "sensor_constants": {
+  "E_PER_DN": 5.91,
+  "READ_E": 1.8,
+  "DN_MAX": 1023.0,
+  "BLACK": 50.0,
+  "CAMERA_WB": [2.3502, 1.0, 2.1139, 1.0]
+ }
+}

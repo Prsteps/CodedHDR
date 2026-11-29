@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+out*/
+chunks/
+*.pt
+.DS_Store

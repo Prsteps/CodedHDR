@@ -1,0 +1,17 @@
+{
+ "_doc": "Sony IMX378, SME mode, 12-bit: calibrated noise model (kappa = 1 / ((DN_MAX - BLACK) E_PER_DN) = 9.94e-5, sigma_r = READ_E kappa = 3.68e-4, Sec. 4.2 and Supp. D.2) and the camera white balance.",
+ "sensor_constants": {
+  "E_PER_DN": 2.62,
+  "READ_E": 3.7,
+  "DN_MAX": 4095.0,
+  "BLACK": 256.9,
+  "SAT": 1.0,
+  "ROW_E": 0.19,
+  "CAMERA_WB": [
+   2.4448,
+   1.0,
+   1.9576,
+   1.0
+  ]
+ }
+}
