@@ -1,8 +1,8 @@
 """Cut a chunk of frames from a video of the CodedHDR SME dataset into the input of reconstruct_video.py.
 
-The readings are normalized with the black and white levels of meta.json, y = (DN12 - 257) / (4095 - 257), and the short readings
-get the exposure ratio measured from the captured data (exposure_ratio_measured). The crop is given in coordinates of the stored frame;
-it must start at an odd row and column so that the RGGB planes start on red.
+The readings are normalized with the black and white levels of meta.json, y = (reading - 257) / (4095 - 257), and the short
+readings get the exposure ratio of meta.json (measured from the data). The crop is given in coordinates of the stored frame; it must
+start at an odd row and column so that the RGGB planes start on red.
 
 Output (.npz): meas_u16 / meas_scale [T, 4, h/2, w/2] readings of the R, G1, G2, B planes (1 = saturation, clipped at 0),
                amap [4, h/2, w/2] relative exposures (1 long, 1 / ratio short), meta (frames, ratio, duty, crop).
@@ -38,9 +38,9 @@ def main():
     assert 0 <= a.f0 and a.f0 + a.n <= T, "frames out of range"
     raw = np.memmap(os.path.join(d, "coded_raw.bin"), dtype="<u2", mode="r", shape=(T, H, W))
 
-    ratio = float(meta["exposure_ratio_measured"])
-    duty = meta["long_lines"] / meta["sensor_registers"]["0x0340"]                 # long exposure / frame interval
-    black, white = meta["black_level_dn12"], meta["white_level_dn12"]
+    ratio = float(meta["exposure_ratio"])
+    duty = meta["long_exposure_ms"] / meta["frame_interval_ms"]                      # long exposure / frame interval
+    black, white = meta["black_level"], meta["white_level"]
     yy, xx = np.indices((ch, cw))
     short = SHORT_4X4[(y0 + yy) % 4, (x0 + xx) % 4]
 
