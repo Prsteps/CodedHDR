@@ -9,7 +9,7 @@ frozen pretrained diffusion prior (ADM).
 
 ## Setup
 
-Linux with an NVIDIA GPU (24 GB is enough for the samples; CUDA 12.x) and Python 3.12 or 3.13.
+Linux with an NVIDIA GPU and Python 3.12 or 3.13.
 
 ```bash
 python -m venv venv && source venv/bin/activate
