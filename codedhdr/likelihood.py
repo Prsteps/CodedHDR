@@ -8,10 +8,24 @@ back onto the three channels.
 Every unsaturated reading is a Gaussian measurement of a_p x_p with the Poisson-Gaussian variance sigma_r^2 + kappa a_p x_p,
 weighted by its inverse (Eq. 3); a reading at or above the saturation level y_c is a one-sided bound a_p x_p >= y_c (Eq. 4).
 """
+import json
 import math
 
 import numpy as np
 import torch
+
+
+def load_noise(path):
+    """Noise model of the readings from sensors/*.json, in units of the saturation level: sigma_r (Gaussian noise added to every
+    reading) and kappa (one photoelectron), with kappa = 1 / ((white - black) e-/DN) and sigma_r = kappa * read noise (Supp. D.2).
+    Readings quantized more coarsely than one DN (QUANT_DN, e.g. 16 for 8 bits of a 12-bit sensor) add the quantization variance
+    step^2 / 12 to sigma_r^2. Also returns the camera white balance (R, G, B)."""
+    c = json.load(open(path))["sensor_constants"]
+    span = c["DN_MAX"] - c["BLACK"]
+    kappa = 1.0 / (span * c["E_PER_DN"])
+    sigma_r = math.sqrt((kappa * c["READ_E"]) ** 2 + (c.get("QUANT_DN", 0.0) / span) ** 2 / 12.0)
+    wb = np.array([c["CAMERA_WB"][0], 1.0, c["CAMERA_WB"][2]], np.float32)
+    return dict(sigma_read=sigma_r, shot_k=kappa), wb
 
 
 def expand(x: torch.Tensor) -> torch.Tensor:

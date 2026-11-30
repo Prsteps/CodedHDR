@@ -1,9 +1,8 @@
 """The frozen diffusion prior (Sec. 3.3): the released ImageNet 256x256 ADM model of Dhariwal and Nichol, used as a denoiser.
 
 `load_adm` wraps the network as an epsilon predictor over variance-exploding (VE) noised inputs in [-1, 1] (x = x0 + sigma eps).
-`DiffusionPrior` applies it to whole frames: 256 x 256 tiles with 64-pixel overlap blended by a Hann window (`eps`), the denoising
-residual at one noise level (`residual`), and the final denoising of the last estimate at the noise level of each reading
-(`noise_matched_final`). The prior is frozen; nothing is trained.
+`DiffusionPrior` applies it to whole frames: 256 x 256 tiles with 64-pixel overlap blended by a Hann window (`eps`). The prior is
+frozen; nothing is trained.
 """
 from __future__ import annotations
 
@@ -158,53 +157,3 @@ class DiffusionPrior:
                 out[b, :, y:y + tile, u:u + tile] += p * win2
                 acc[b, :, y:y + tile, u:u + tile] += win2
         return out / acc.clamp(min=1e-6)
-
-    def residual(self, mu: torch.Tensor, sigma: float) -> torch.Tensor:
-        """Denoising residual at level sigma: sigma (eps_theta(mu + sigma n, sigma) - n) = mu - D(mu + sigma n, sigma), n ~ N(0, I)."""
-        shape = (1, *mu.shape[1:]) if self.shared_noise else mu.shape
-        noise = torch.randn(shape, generator=self.gen, dtype=torch.float32).to(mu.device).expand(mu.shape)
-        return sigma * (self.eps(mu + sigma * noise, sigma) - noise)
-
-
-    def noise_matched_final(self, mu: torch.Tensor, noise_model: tuple, c: float = 1.0, ratio: float = 64.0, draws: int = 2) -> torch.Tensor:
-        """
-        Final denoising step: each pixel of the last estimate is denoised at the noise level of its own reading.
-
-        The standard deviation of the reading in the mu-law state is predicted from the noise model (the long reading where x < 0.95,
-        the short reading elsewhere), smoothed with a 2-pixel Gaussian and scaled by c; the denoiser residual is evaluated at six
-        levels from 0.005 to 0.16 (`draws` noise draws each) and interpolated per pixel in the logarithm of the level.
-
-        Args:
-            mu: [B, 3, h, w] state after the last level.
-            noise_model: (mu-law mu, x_max, read noise sigma_r, shot-noise gain kappa), in units of the saturation level.
-            c: level in units of the predicted noise.
-            ratio: exposure ratio of the short readings.
-            draws: noise draws per level.
-        """
-        m_mu, x_max, sr, kk = noise_model
-        l1p = math.log1p(m_mu)
-        with torch.no_grad():
-            x = torch.expm1((0.5 * (mu + 1.0)).clamp(0.0, 1.25) * l1p) / m_mu * x_max
-            dzdx = (2.0 / l1p) * (m_mu / x_max) / (1.0 + m_mu * x.clamp(min=0) / x_max)
-            s_long = dzdx * torch.sqrt(sr ** 2 + kk * x.clamp(min=0))
-            rr = float(ratio)
-            s_short = dzdx * rr * torch.sqrt(sr ** 2 + kk * (x / rr).clamp(min=0))
-            sz = torch.where(x < 0.95, s_long, s_short).mean(1, keepdim=True)
-            k = torch.arange(-6, 7, device=mu.device, dtype=mu.dtype)
-            g = torch.exp(-0.5 * (k / 2.0) ** 2); g = g / g.sum()
-            sz = torch.nn.functional.conv2d(torch.nn.functional.pad(sz, (6, 6, 0, 0), mode="replicate"), g.view(1, 1, 1, -1))
-            sz = torch.nn.functional.conv2d(torch.nn.functional.pad(sz, (0, 0, 6, 6), mode="replicate"), g.view(1, 1, -1, 1))
-            si = (c * sz).clamp(min=1e-6)
-            lad = [0.005, 0.01, 0.02, 0.04, 0.08, 0.16]
-            n = max(1, draws)
-            R = [sum(self.residual(mu, s) for _ in range(n)) / n for s in lad]
-            ls, ll = torch.log(si), [math.log(s) for s in lad]
-            r = torch.where(si <= lad[0], R[0] * (si / lad[0]), torch.zeros_like(R[0]))
-            for j in range(len(lad) - 1):
-                w = ((ls - ll[j]) / (ll[j + 1] - ll[j]))
-                m = (ls > ll[j]) & (ls <= ll[j + 1])
-                r = r + torch.where(m, (1 - w) * R[j] + w * R[j + 1], torch.zeros_like(R[0]))
-            r = r + torch.where(ls > ll[-1], R[-1], torch.zeros_like(R[0]))
-            z_hat = (mu - r).clamp(-1.0, 1.0)
-        logger.info(f"final denoising step: c {c:g}, level median {float(si.median()):.4g}, |mu - z_hat| rms {float(r.pow(2).mean().sqrt()):.4g}")
-        return z_hat

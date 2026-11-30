@@ -1,0 +1,16 @@
+{
+ "_doc": "Sony IMX378 noise model of sensors/imx378.json with the readings quantized to 8 bits (steps of 16 DN), as simulated by scripts/simulate_sihdr.py: the quantization variance (16 DN)^2 / 12 is added to the read noise.",
+ "sensor_constants": {
+  "E_PER_DN": 2.62,
+  "READ_E": 3.7,
+  "DN_MAX": 4095.0,
+  "BLACK": 257.0,
+  "CAMERA_WB": [
+   2.4448,
+   1.0,
+   1.9576,
+   1.0
+  ],
+  "QUANT_DN": 16.0
+ }
+}

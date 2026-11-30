@@ -4,7 +4,7 @@ The state holds one sharp HDR frame per coded frame: the scene at the end of the
 reading samples it directly. A long reading integrates the scene while it moves, so it is predicted as the mean of J virtual frames
 warped back along the optical flow over the long exposure (Eqs. 9-10, `warp_mean`). Where the flow is unreliable, a
 motion-uncertainty variance is added to the long readings, and long readings that the prediction cannot explain leave the data
-term (`MotionLikelihood`). `code_demod_grad` penalizes estimates that are periodic with the coding pattern.
+term (`MotionLikelihood`). `code_demod_grad` penalizes estimates that are periodic with the coding pattern (stripes on row pairs).
 """
 import math
 

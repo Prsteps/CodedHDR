@@ -5,7 +5,8 @@
    weight of Debevec and Malik, ignoring readings within 0.02 of the black or white level; the central 1935 x 1935 photosites of each
    colour plane (3870 x 3870 of the mosaic) are kept.
 2. Scale: the median long reading is 0.25, unless more than 15% of the long or 0.5% of the short readings would saturate.
-3. Coded frame: the long and the 64 times shorter exposure are synthesized with Poisson-Gaussian noise and quantized to 8 bits;
+3. Coded frame: the long and the 64 times shorter exposure are synthesized with Poisson-Gaussian noise (the calibrated noise model
+   of the Sony IMX378) and quantized to 8 bits;
    each photosite keeps the exposure that the zig-zag pattern assigns to it. The noise is seeded by the scene name.
 
 Input : a folder with the scene's five CR2 files (from the SI-HDR raw archive).
@@ -32,10 +33,10 @@ OVERLAP_MIN = 5000              # photosites needed for that measurement; otherw
 CROP = 1935                     # kept size of each colour plane
 # scale
 KEY, MAX_LONG_SAT, MAX_SHORT_SAT = 0.25, 0.15, 0.005
-# simulated sensor: 10-bit counts with black 50 and clip 1023; full scale and noise in electrons; 8-bit quantizer (4 counts)
-DN_BLACK, DN_CLIP = 50.0, 1023.0
-DN_SPAN = (DN_CLIP - DN_BLACK) / ((15283.0 - 2048.0) / (15488.0 - 2048.0))
-GAIN_E_PER_DN, READ_E, ADC_STEP = 5.91, 3.4, 4.0
+# simulated sensor: the calibrated Sony IMX378 (Supp. D.2), 12-bit readings with black 257 and white 4095, 2.62 e-/DN,
+# read noise 3.7 e-; the readings are quantized to 8 bits (steps of 16 DN)
+DN_BLACK, DN_WHITE = 257.0, 4095.0
+GAIN_E_PER_DN, READ_E, ADC_STEP = 2.62, 3.7, 16.0
 
 
 def load_planes(path):
@@ -82,18 +83,17 @@ def merge(frames):
 
 def expose(x, rng):
     """One exposure of radiance x (1 = long-exposure saturation): Poisson shot noise, Gaussian read noise, 8-bit quantizer, clip."""
-    electrons = rng.poisson(np.clip(x, 0.0, 4.0) * DN_SPAN * GAIN_E_PER_DN)
+    electrons = rng.poisson(np.clip(x, 0.0, 4.0) * (DN_WHITE - DN_BLACK) * GAIN_E_PER_DN)
     electrons = electrons + rng.normal(0.0, READ_E, x.shape)
-    dn = np.clip(np.rint(electrons / GAIN_E_PER_DN / ADC_STEP) * ADC_STEP + DN_BLACK, 0.0, DN_CLIP)
-    return np.clip((dn - DN_BLACK) / DN_SPAN, 0.0, 1.0).astype(np.float32)
+    dn = np.clip(np.rint(electrons / GAIN_E_PER_DN / ADC_STEP) * ADC_STEP + DN_BLACK, 0.0, DN_WHITE)
+    return np.clip((dn - DN_BLACK) / (DN_WHITE - DN_BLACK), 0.0, 1.0).astype(np.float32)
 
 
 def simulate(irr, scene, ratio=64.0):
     """Steps 2-3: scaled reference, coded readings and exposure map, all [4, H, W]."""
-    ceiling = (DN_CLIP - DN_BLACK) / DN_SPAN
     scale = min(KEY / max(float(np.median(irr)), 1e-12),
-                ceiling / max(float(np.quantile(irr, 1.0 - MAX_LONG_SAT)), 1e-12),
-                ceiling * ratio / max(float(np.quantile(irr, 1.0 - MAX_SHORT_SAT)), 1e-12))
+                1.0 / max(float(np.quantile(irr, 1.0 - MAX_LONG_SAT)), 1e-12),
+                ratio / max(float(np.quantile(irr, 1.0 - MAX_SHORT_SAT)), 1e-12))
     x = irr * scale
     rng = np.random.default_rng(zlib.crc32(f"{scene}_{ratio:g}".encode()))
     long, short = expose(x, rng), expose(x / ratio, rng)
@@ -121,7 +121,7 @@ def main():
     gt, meas, amap, scale = simulate(irr, a.scene, a.ratio)
 
     meta = {"scene": f"SI-HDR scene {a.scene}", "pattern": "zigzag (Sony IMX378, SME mode)", "ratio": a.ratio,
-            "readings": "simulated coded frame, 8-bit ADC, (raw - black) / (white - black)", "gt": "reference HDR radiance (camera RGB planes)"}
+            "readings": "simulated coded frame, Sony IMX378 noise model, 8-bit, (raw - black) / (white - black)", "gt": "reference HDR radiance (camera RGB planes)"}
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     np.savez_compressed(a.out, meas=meas, amap=amap, gt=gt.astype(np.float16), meta=json.dumps(meta))
     sat = float((np.where(amap < 1, 0, meas) >= 0.98).mean())

@@ -1,8 +1,8 @@
 """CodedHDR, video: reconstruct HDR radiance from a chunk of coded RAW frames (Sec. 3.4; Table 2, Figs. 5-7).
 
 Every frame is one coded RAW frame: each reading has its own relative exposure a_p (1 = long, 1/rho = short), given by the
-exposure map `amap` of the input, which holds the coding pattern (the samples use the zig-zag pattern of the Sony IMX378 in SME
-mode, exposure ratio rho = 64 for the simulated sample and 64.3 for the real one).
+exposure map `amap` of the input, which holds the coding pattern (the simulated sample alternates pairs of sensor rows between the
+long and the short exposure, rho = 64; the real sample uses the zig-zag pattern of the Sony IMX378 in SME mode, rho = 64.3).
 
 Steps (one function each below):
   1. initialize    readings divided by their exposure, the rest interpolated; backward optical flow between the frames
@@ -10,16 +10,16 @@ Steps (one function each below):
                    (Eqs. 9-10), with a motion-uncertainty variance and the rejection of long readings the prediction cannot
                    explain; short readings keep the static term of Eq. 3; saturated readings are one-sided bounds (Eq. 4)
   3. solve         K = 64 noise levels from sigma = 1 to 0.02; at each level a prior step (the frozen diffusion denoiser, Eq. 7)
-                   and a data step (Adam on the likelihood plus beta_k ||x - x_prior||^2, Eq. 8), the noise shared by the frames
-  4. final step    the last estimate is denoised once more at the noise level of each reading
+                   and a data step (Adam on the likelihood plus beta_k ||x - x_prior||^2, Eq. 8), the noise shared by the frames;
+                   the data step also penalizes estimates that are periodic with the coding pattern (stripes on row pairs)
 
 Input  (.npz): meas_u16 / meas_scale [T, 4, h, w] readings of the R, G1, G2, B planes (1 = saturation), amap [4, h, w] relative
                exposures, meta (frames, ratio, duty = long exposure / frame interval).
-Noise  (.json, --noise): the noise model of the readings: sensors/simulated_video.json for the simulated sample,
-               sensors/imx378.json (calibrated, Supp. D.2) for the real sensor.
+Noise  (.json, --noise): the noise model of the readings, by default the calibrated Sony IMX378 (sensors/imx378.json, Supp. D.2),
+               which the simulated sample also uses.
 Output: OUT/<name>_hqs.npy [T, 4, h, w] linear camera radiance (the long exposure saturates at 1), OUT/<name>_hqs_info.json.
 
-usage: python reconstruct_video.py --input CHUNK.npz --noise sensors/NOISE.json --out OUT_DIR [--no-parity]
+usage: python reconstruct_video.py --input CHUNK.npz --out OUT_DIR
 """
 import argparse
 import json
@@ -33,7 +33,7 @@ import torch
 from loguru import logger
 
 from codedhdr.initialization import DARK_FLOOR, classical_fill
-from codedhdr.likelihood import BatchLikelihood, MuLawBridge, expand
+from codedhdr.likelihood import BatchLikelihood, MuLawBridge, expand, load_noise
 from codedhdr.motion import MotionLikelihood, code_demod_grad, code_sign, fill_image, raft_back_flows
 from codedhdr.prior import DiffusionPrior, load_adm
 
@@ -44,7 +44,8 @@ MU = 5000.0                     # mu-law state at exposure ratio 64 (scaled with
 def parse_args():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--input", required=True, help="chunk of coded frames (.npz)")
-    ap.add_argument("--noise", required=True, help="noise model of the readings (sensors/*.json)")
+    ap.add_argument("--noise", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "sensors", "imx378.json"),
+                    help="noise model of the readings (sensors/*.json)")
     ap.add_argument("--out", required=True, help="output directory")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--beta", type=float, default=3000.0, help="data-step weight beta_K at the last level; level k uses beta_K sigma_K / sigma_k")
@@ -52,8 +53,6 @@ def parse_args():
     ap.add_argument("--sigma-min", type=float, default=0.02, help="last noise level sigma_K")
     ap.add_argument("--inner", type=int, default=13, help="Adam steps per data step")
     ap.add_argument("--lr", type=float, default=0.01, help="Adam learning rate")
-    ap.add_argument("--no-parity", action="store_true", help="no penalty on pattern-periodic artifacts")
-    ap.add_argument("--final-c", type=float, default=1.0, help="final denoising level in units of the predicted noise; 0 = no final step")
     return ap.parse_args()
 
 
@@ -63,10 +62,7 @@ def load_chunk(path, noise_path):
     meta = json.loads(str(z["meta"]))
     meas = z["meas_u16"].astype(np.float32) / float(z["meas_scale"])
     amap = z["amap"].astype(np.float32)
-    c = json.load(open(noise_path))["sensor_constants"]
-    full_scale = (c["DN_MAX"] - c["BLACK"]) * c["E_PER_DN"]                      # electrons at saturation
-    noise = dict(sigma_read=c["READ_E"] / full_scale, shot_k=1.0 / full_scale)
-    wb = np.array([c["CAMERA_WB"][0], 1.0, c["CAMERA_WB"][2]], np.float32)
+    noise, wb = load_noise(noise_path)
     return meas, amap, meta, noise, wb
 
 
@@ -83,7 +79,8 @@ def initialize(meas, amap, wb, duty, dev):
 
 def solve(prior, lik, liks, z0, sign, parity_w, args):
     """Step 3 (Eqs. 7-8): at each level, the prior step (denoise the noised state at sigma_k), then the data step (Adam, starting
-    from the denoised state, plus the parity penalty), then re-noise at the next level with noise shared by all frames."""
+    from the denoised state, plus the penalty on pattern-periodic artifacts), then re-noise at the next level with noise shared by
+    all frames."""
     shared = lambda v: torch.randn((1, *v.shape[1:]), generator=prior.gen, dtype=torch.float32).to(v.device).expand_as(v)
     sigmas = np.geomspace(1.0, args.sigma_min, args.levels).tolist()
     x = z0.clone()
@@ -133,8 +130,7 @@ def main():
     lik = BatchLikelihood(liks)
     # penalty on the component of the estimate that is periodic with the coding pattern, weighted like the data gradient at the start
     sign = torch.from_numpy(code_sign(amap)).to(dev)[None]
-    parity = bool(sign.abs().sum() > 0) and not args.no_parity
-    gp = float(code_demod_grad(z0, sign).pow(2).mean().sqrt()) if parity else 0.0
+    gp = float(code_demod_grad(z0, sign).pow(2).mean().sqrt()) if bool(sign.abs().sum() > 0) else 0.0
     parity_w = float(lik.grad(z0).pow(2).mean().sqrt()) / gp if gp > 1e-12 else 0.0
     for one in liks:
         one.start_rejection()
@@ -144,14 +140,10 @@ def main():
     t1 = time.time()
     x = solve(prior, lik, liks, z0, sign, parity_w, args)
 
-    # 4. final denoising step at the noise level of each reading
-    if args.final_c > 0:
-        x = prior.noise_matched_final(x, (bridge.mu, bridge.x_max, noise["sigma_read"], noise["shot_k"]), c=args.final_c, ratio=ratio)
-
     est = expand(bridge.to_linear(x).clamp(min=0)).cpu().numpy().astype(np.float32)
     np.save(os.path.join(args.out, f"{name}_hqs.npy"), est)
     json.dump(dict(input=os.path.basename(args.input), meta=meta, beta=args.beta, levels=args.levels, inner=args.inner,
-                   final_c=args.final_c, parity=parity, J=n_sub, seconds=round(time.time() - t1)),
+                   parity_w=parity_w, J=n_sub, seconds=round(time.time() - t1)),
               open(os.path.join(args.out, f"{name}_hqs_info.json"), "w"), indent=1)
     logger.info(f"reconstruction: {os.path.join(args.out, name + '_hqs.npy')} ({time.time() - t1:.0f} s)")
 
