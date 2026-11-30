@@ -30,9 +30,6 @@ python reconstruct_video.py --input samples/video_sim_night_street_zigzag.npz --
 # video, real capture from the SME dataset
 python scripts/prepare_sme.py --dataset CodedHDR-SME-Video --scene scene21 --f0 41 --n 7 --crop 1 661 1848 3392 --out chunks
 python reconstruct_video.py --input chunks/scene21_f41_n7.npz --noise sensors/imx378.json --out out_scene21
-
-# PNG images of a result
-python scripts/view.py out_scene21/scene21_f41_n7_hqs.npy --frame 3 --ev 0 -3 --wb 2.4448 1.9576 --rotate
 ```
 
 `samples/` also holds the SI-HDR scene 117 input (`image_sihdr117_zigzag_8bit.npz`, the output of `simulate_sihdr.py`) and a real
@@ -50,7 +47,7 @@ codedhdr/likelihood.py     likelihood of the coded readings, mu-law state
 codedhdr/motion.py         optical flow and motion-aware likelihood (video)
 codedhdr/prior.py          frozen ADM prior and the final denoising step
 codedhdr/initialization.py initial estimate from the readings
-scripts/                   simulate_sihdr.py, prepare_sme.py, view.py
+scripts/                   simulate_sihdr.py (SI-HDR -> coded frame), prepare_sme.py (SME video -> input chunk)
 sensors/                   noise models (simulated, Sony IMX378)
 external/guided_diffusion  ADM network definition (MIT license)
 ```
