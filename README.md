@@ -9,13 +9,22 @@ frozen pretrained diffusion prior (ADM).
 
 ## Setup
 
-Linux, NVIDIA GPU (24 GB), Python 3.12 or 3.13.
+Linux with an NVIDIA GPU (24 GB is enough for the samples; CUDA 12.x) and Python 3.12 or 3.13.
 
 ```bash
+python -m venv venv && source venv/bin/activate
 pip install -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cu126
+```
+
+Download the ADM prior (`256x256_diffusion_uncond.pt`, 2.1 GB, released with guided-diffusion) and point `ADM_CKPT` at it:
+
+```bash
 wget https://openaipublic.blob.core.windows.net/diffusion/jul-2021/256x256_diffusion_uncond.pt
 export ADM_CKPT=$PWD/256x256_diffusion_uncond.pt
 ```
+
+The video code also uses RAFT optical flow from `torchvision`, whose weights are downloaded on first use. It compiles the prior with
+`torch.compile` (the first call takes a few minutes); `ADM_COMPILE=0` turns this off and gives the same result up to GPU rounding.
 
 ## Run
 
