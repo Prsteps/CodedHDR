@@ -4,14 +4,13 @@ The state holds one sharp HDR frame per coded frame: the scene at the end of the
 reading samples it directly. A long reading integrates the scene while it moves, so it is predicted as the mean of J virtual frames
 warped back along the optical flow over the long exposure (Eqs. 9-10, `warp_mean`). Where the flow is unreliable, a
 motion-uncertainty variance is added to the long readings, and long readings that the prediction cannot explain leave the data
-term (`MotionLikelihood`). `code_demod_grad` penalizes estimates that are periodic with the coding pattern (stripes on row pairs).
+term (`MotionLikelihood`). `code_demod_grad` penalizes estimates that are periodic with the coding pattern (such as stripes on row pairs).
 """
 import math
 
 import numpy as np
 import torch
 import torch.nn.functional as F
-from scipy.ndimage import gaussian_filter
 
 from codedhdr.initialization import classical_fill
 from codedhdr.likelihood import CodedLikelihood, MuLawBridge, expand, fold
@@ -24,7 +23,7 @@ TAU_START = 50.0        # rejection threshold at the first level, decreasing geo
 
 
 def fill_image(meas: np.ndarray, amap: np.ndarray, wb: np.ndarray, peak: float, sat_level: float = 0.98,
-               dark_floor: float = 1.5e-3, blur: float = 1.5) -> np.ndarray:
+               dark_floor: float = 1.5e-3) -> np.ndarray:
     """
     Initialized frame as a tone-mapped [h, w, 3] image in [0, 1] for the optical flow.
 
@@ -32,13 +31,10 @@ def fill_image(meas: np.ndarray, amap: np.ndarray, wb: np.ndarray, peak: float, 
         meas, amap: [4, h, w] readings and relative exposures.
         wb: [3] white balance; peak: radiance mapped to white.
         sat_level, dark_floor: validity thresholds of the initialization.
-        blur: Gaussian sigma applied before the flow, against the noise of the short readings.
     """
     f = classical_fill(meas, (meas < sat_level) & (meas > dark_floor), amap)
     rgb = np.stack([f[0], 0.5 * (f[1] + f[2]), f[3]], -1) * wb
     rgb = np.log1p(400.0 * np.clip(rgb / peak, 0.0, 1.0)) / math.log1p(400.0)
-    if blur > 0:
-        rgb = np.stack([gaussian_filter(rgb[..., c], blur) for c in range(3)], -1)
     return rgb.astype(np.float32)
 
 
@@ -110,7 +106,7 @@ class MotionLikelihood(CodedLikelihood):
 
     Long-reading variance: sensor noise plus the motion uncertainty (xi a d/2 sigma_u |grad y_hat|)^2 (Supp. Eq. E1), where xi =
     R / (R + tau^2) and R is the noise-normalized squared residual of the pixel's long readings. Rejection: once enabled
-    (`start_rejection`), long readings whose residual, alone and in its 5 x 5 neighbourhood, exceeds tau_k^2 (allowing a flow error
+    (`start_rejection`), long readings whose residual, alone or averaged over its 5 x 5 neighbourhood, exceeds tau_k^2 (allowing a flow error
     of FLOW_TEST pixels) leave the data term; tau_k decreases geometrically from TAU_START to TAU over the levels (`set_level`) on
     pixels whose long readings agree with the short ones at the start, and is TAU elsewhere.
     """
@@ -147,13 +143,16 @@ class MotionLikelihood(CodedLikelihood):
 
     def set_level(self, k: int, levels: int):
         """Rejection threshold tau_k^2 at level k of `levels`: TAU_START -> TAU geometrically on the gated pixels."""
+        if not self.robust:
+            return
         f = max(1.0 - k / max(levels - 1, 1), 0.0)
         r2 = (TAU_START / TAU) ** 2
         self.tmap = (r2 ** (f * self.gate)).detach()
 
     def _long_energy(self, x0: torch.Tensor) -> torch.Tensor:
         """Eq. 10 on the long readings: prediction by `warp_mean`, variance with the motion-uncertainty term, one-sided bounds of
-        the saturated long readings; with rejection on, the robust form of `_robust`."""
+        the saturated long readings; with rejection on, the robust form of `_robust`. As in Eq. 3, the variances are evaluated at
+        the current estimate and detached, so autograd differentiates only the residuals."""
         pred3 = warp_mean(self.bridge.to_linear(x0), self.flow, self.duty, self.n_sub)
         pred = expand(pred3)
         valid = self.valid
@@ -162,9 +161,10 @@ class MotionLikelihood(CodedLikelihood):
         std_y = torch.sqrt(self.sr ** 2 + shot_k * (self.a * pred).clamp(min=0.0)).detach()
         std_y_ph = std_y
         with torch.no_grad():
-            gy, gx = torch.gradient(pred3.mean(1, keepdim=True), dim=(2, 3))
+            # Supp. Eq. E1 at every long reading, with the gradient of its own prediction
+            gy, gx = torch.gradient(pred.detach(), dim=(2, 3))
             gmag = torch.sqrt(gx * gx + gy * gy)
-            extra = self.a * (0.5 * self.duty) * FLOW_SIGMA * gmag * self.moving * self.misfit_u
+            extra = self.a * (0.5 * self.duty) * FLOW_SIGMA * gmag * self.misfit_u
             if self.robust:
                 # the rejection test allows a flow error of FLOW_TEST pixels, along the larger of the gradients of the
                 # prediction and of the observed long readings (a thin structure the long exposure saw but the state lost)
@@ -179,21 +179,17 @@ class MotionLikelihood(CodedLikelihood):
                 g2 = torch.maximum(gmag, self._gobs)
                 ex_t = self.a * (0.5 * self.duty) * FLOW_TEST * g2 * self.moving * self.misfit_u
                 std_y_ph = torch.sqrt(std_y_ph * std_y_ph + ex_t * ex_t)
-            std_tot = torch.sqrt(std_y * std_y + extra * extra)
-            rel = (std_y * std_y) / (std_tot * std_tot).clamp(min=1e-20)
-            std_y = std_tot
-        std_z = ((std_y / self.a) * slope).clamp(min=self.std_z_floor)
-        m = self.mask * self.row_long * self.taper * valid
+            std_y = torch.sqrt(std_y * std_y + extra * extra)
+        std_z = (std_y / self.a) * slope
+        m = self.mask * self.row_long * valid
         ef = m * ((pred - self.x_obs) * slope).square() / std_z.square()
         e = 0.5 * ef.sum()
-        r2 = torch.relu(self.z_lb - self.bridge.to_net(pred)).square()
-        hinge_ph = r2 * self.sat * self.row_long * valid * self.w_lb
-        hinge = hinge_ph * rel                     # the bound of a saturated reading is relaxed like its variance
-        e = e + 0.5 * hinge.sum()
+        hinge_ph = torch.relu(self.x_lb - pred).square() * self.sat * self.row_long * valid * self.w_lb   # Eq. 4 on the prediction
+        e = e + 0.5 * hinge_ph.sum()
         if not self.robust:
             return e
-        ef = ef + hinge
-        std_zp = ((std_y_ph / self.a) * slope).clamp(min=self.std_z_floor)
+        ef = ef + hinge_ph
+        std_zp = (std_y_ph / self.a) * slope
         ef_ph = m * ((pred - self.x_obs) * slope).square() / std_zp.square() + hinge_ph
         return self._robust(ef, valid, ef_ph)
 

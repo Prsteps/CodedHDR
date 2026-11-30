@@ -2,5 +2,8 @@ __pycache__/
 *.pyc
 out*/
 chunks/
+coded/
+png/
+mp4/
 *.pt
 .DS_Store

@@ -1,4 +1,4 @@
-"""Score an HDR reconstruction against its reference with the image metrics of the paper (Sec. 4.1): PSNR-PU and PSNR-mu.
+"""Score an HDR reconstruction against its reference with the image metrics of the paper (Sec. 4.2): PSNR-PU and PSNR-mu.
 
 PSNR-PU: both images are encoded with PU21 (banding + glare fit of Azimi et al.) after mapping the 99.9th percentile of the
          reference to 4000 cd/m^2; PSNR with peak 256.

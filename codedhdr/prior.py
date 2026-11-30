@@ -110,16 +110,15 @@ class DiffusionPrior:
     """The ADM denoiser applied to full frames of the mu-law state (shape [B, 3, h, w], values in [-1, 1])."""
 
     def __init__(self, eps_fn: Callable[[torch.Tensor, float], torch.Tensor], tile: int = 256, overlap: int = 64, batch: int = 4,
-                 seed: int = 0, shared_noise: bool = False):
+                 seed: int = 0):
         """
         Args:
             eps_fn: from `load_adm`.
             tile, overlap: tile size and overlap of the tiled denoiser.
             batch: tiles per network call (memory only).
-            seed: seed of the noise draws of `residual` (and of the solvers, which draw from `self.gen`).
-            shared_noise: one noise draw shared by all frames of a video chunk.
+            seed: seed of `self.gen`, from which the solvers draw their noise.
         """
-        self.eps_fn, self.tile, self.overlap, self.batch, self.shared_noise = eps_fn, tile, overlap, batch, shared_noise
+        self.eps_fn, self.tile, self.overlap, self.batch = eps_fn, tile, overlap, batch
         self.gen = torch.Generator(device="cpu").manual_seed(seed)
 
     def eps(self, x: torch.Tensor, sigma: float) -> torch.Tensor:

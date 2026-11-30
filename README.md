@@ -9,10 +9,10 @@ frozen pretrained diffusion prior (ADM).
 
 ## Setup
 
-Linux with an NVIDIA GPU and Python 3.12 or 3.13.
+Linux with an NVIDIA GPU (the image sample needs about 23 GB of GPU memory, a 7-frame video chunk 6 to 9 GB) and Python 3.12 or 3.13.
 
 ```bash
-python -m venv venv && source venv/bin/activate
+python3 -m venv venv && source venv/bin/activate
 pip install -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cu126
 ```
 
@@ -32,11 +32,11 @@ The video code also uses RAFT optical flow from `torchvision`, whose weights are
 # single image, simulated (SI-HDR scene 117, zig-zag pattern, exposure ratio 64)
 python reconstruct_image.py --input samples/image_sihdr117_zigzag_8bit.npz --out out_image
 
-# video, simulated (rendered night street, row-pair pattern, exposure ratio 64)
-python reconstruct_video.py --input samples/video_sim_night_street_rowpair.npz --out out_video_sim
+# video, simulated (rendered stage with a neon sign, fast pan, row-pair pattern, exposure ratio 64)
+python reconstruct_video.py --input samples/video_sim_stage_rowpair.npz --out out_video_sim
 
-# video, real capture (crop of the toy-gun video, Sony IMX378 in SME mode, exposure ratio 64.3)
-python reconstruct_video.py --input samples/video_real_imx378_toy_gun.npz --out out_video_real
+# video, real capture (a ball tossed and caught, crop of SME scene26, Sony IMX378 in SME mode, exposure ratio 64.3)
+python reconstruct_video.py --input samples/video_real_scene26_ball.npz --out out_video_real
 ```
 
 ## Images: from SI-HDR to the HDR reconstruction
@@ -55,9 +55,9 @@ python scripts/evaluate.py --est out_image/image_sihdr117_zigzag_8bit_hqs.npy --
 the scene name, so the image sample in `samples/` is exactly this output for scene 117.
 
 `evaluate.py` computes PSNR-PU and PSNR-μ as in the paper (the 99.9th percentile of the reference is mapped to 4000 cd/m² for PU21).
-For scene 117 it gives PSNR-PU 34.92 dB and PSNR-μ 41.92 dB. The simulated video sample also holds its reference
-(`python scripts/evaluate.py --est out_video_sim/video_sim_night_street_rowpair_hqs.npy --ref samples/video_sim_night_street_rowpair.npz`
-gives PSNR-PU 26.88 dB).
+For scene 117 it gives PSNR-PU 34.91 dB and PSNR-μ 41.91 dB. The simulated video sample also holds its reference
+(`python scripts/evaluate.py --est out_video_sim/video_sim_stage_rowpair_hqs.npy --ref samples/video_sim_stage_rowpair.npz`
+gives PSNR-PU 29.94 dB).
 
 ## Real captures from the SME dataset
 
@@ -65,28 +65,31 @@ Download the [dataset](https://huggingface.co/datasets/Prsteps/CodedHDR-SME-Vide
 and reconstruct it:
 
 ```bash
-python scripts/prepare_sme.py --dataset CodedHDR-SME-Video --scene scene21 --f0 41 --n 7 --crop 1 661 1848 3392 --out chunks
-python reconstruct_video.py --input chunks/scene21_f41_n7.npz --out out_scene21
+python scripts/prepare_sme.py --dataset CodedHDR-SME-Video --scene scene26 --f0 105 --n 7 --crop 1 661 1848 3392 --out chunks
+python reconstruct_video.py --input chunks/scene26_f105_n7.npz --out out_scene26
 ```
 
 `prepare_sme.py` normalizes the readings with the black and white levels of the dataset and uses the exposure ratio measured from the
-captured data. Chunks of 7 frames are a good size for a 24 GB GPU.
+captured data. Chunks of 7 frames are a good size for a 24 GB GPU. The real sample is exactly its output for `--scene scene26 --f0 105
+--n 7 --crop 313 1941 1536 2112`.
 
 ## Viewing the results
 
-`scripts/to_png.py` renders a reconstruction with the display of the paper's figures. Simulated inputs use the Reinhard tone map
-with the colour matrix of the simulated camera and the statistics of the reference (Figs. 4 and 5); real captures use the camera
-white balance, an exposure gain, 2^EV and gamma 1/2.2, rotated upright (Fig. 6). The settings are stored in the input's metadata
-(`display`; `simulate_sihdr.py` and `prepare_sme.py` write them).
+`scripts/to_png.py` and `scripts/to_video.py` tone-map a reconstruction for display. Simulated inputs use the Reinhard tone map of the
+paper's figures, with the colour matrix of the simulated camera and the statistics of the reference (Figs. 4 and 5); real captures
+use an exposure fusion of the white-balanced radiance, rotated upright. The settings are stored in the input's metadata (`display`;
+`simulate_sihdr.py` and `prepare_sme.py` write them).
 
 ```bash
 python scripts/to_png.py --est out_image/image_sihdr117_zigzag_8bit_hqs.npy --input samples/image_sihdr117_zigzag_8bit.npz --out png
-python scripts/to_png.py --est out_video_sim/video_sim_night_street_rowpair_hqs.npy --input samples/video_sim_night_street_rowpair.npz --out png --frames 6
-python scripts/to_png.py --est out_video_real/video_real_imx378_toy_gun_hqs.npy --input samples/video_real_imx378_toy_gun.npz --out png --ev 0 2
+python scripts/to_png.py --est out_video_real/video_real_scene26_ball_hqs.npy --input samples/video_real_scene26_ball.npz --out png --frames 3
+python scripts/to_video.py --est out_video_sim/video_sim_stage_rowpair_hqs.npy --input samples/video_sim_stage_rowpair.npz --out mp4
+python scripts/to_video.py --est out_video_real/video_real_scene26_ball_hqs.npy --input samples/video_real_scene26_ball.npz --out mp4
 ```
 
-For simulated inputs it also writes the reference (`*_ref*.png`). `--frames` selects video frames and `--ev` the exposures of the
-real-capture display (the toy-gun panel of Fig. 6 is shown at +2 EV).
+For simulated inputs both scripts also write the reference (`*_ref*`); `--frames` selects video frames. The images show one pixel
+per 2 x 2 Bayer cell (R, the mean of the two greens, B), without demosaicing. The MP4 files (H.264, 30 fps,
+need `ffmpeg`) play 4 times slower than captured.
 
 ## Noise model
 
@@ -111,7 +114,8 @@ codedhdr/prior.py          frozen ADM prior
 codedhdr/initialization.py initial estimate from the readings
 codedhdr/isp.py            display of the paper's figures (tone maps)
 scripts/                   simulate_sihdr.py (SI-HDR -> coded frame), prepare_sme.py (SME video -> input chunk),
-                           evaluate.py (PSNR-PU and PSNR-μ against the reference), to_png.py (reconstruction -> PNG)
+                           evaluate.py (PSNR-PU and PSNR-μ against the reference), to_png.py (reconstruction -> PNG),
+                           to_video.py (video reconstruction -> MP4)
 sensors/                   noise model of the Sony IMX378: imx378.json (12-bit RAW), imx378_8bit.json (8-bit readings)
 external/guided_diffusion  ADM network definition (MIT license)
 ```

@@ -137,7 +137,7 @@ def main():
             "display": display_settings(files[0])}
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     np.savez_compressed(a.out, meas=meas, amap=amap, gt=gt.astype(np.float16), meta=json.dumps(meta))
-    sat = float((np.where(amap < 1, 0, meas) >= 0.98).mean())
+    sat = float((meas[amap >= 1] >= 0.98).mean())
     print(f"{a.out}: {meas.shape}, scale {scale:.4g}, {len(files)} exposures, saturated long readings {100 * sat:.2f}%")
 
 

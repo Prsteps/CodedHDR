@@ -8,8 +8,9 @@ layer, with statistics frozen from the reference (key 0.18, log-average luminanc
 reference luminance) -> highlight roll-off -> gamut map -> sRGB transfer function. Every method shown next to a reference uses the
 same statistics.
 
-`gamma_display` (real captures, Fig. 6): white balance, exposure gain times 2^EV, clipping, gamma 1/2.2, and rotation by 180 degrees
-(the camera was mounted upside down). The gain maps the median of the white-balanced radiance to 0.18 unless it is given.
+`ExposureFusion` (real captures): the white-balanced radiance, scaled so that its median is 0.18 (`real_frames`) and turned upright
+(the camera was mounted upside down), is rendered at -4, -2, 0 and +2 EV with gamma 1/2.2, and the renderings are fused with weights
+computed once from the temporal mean of the clip.
 """
 import numpy as np
 from scipy.ndimage import uniform_filter
@@ -91,12 +92,50 @@ class ReinhardDisplay:
         return _finish(v * (mapped / lum)[..., None])
 
 
-def exposure_gain(planes, wb):
-    """Gain that maps the median of the white-balanced radiance (mean of R, G, B) to 0.18."""
-    return 0.18 / max(float(np.median((planes_to_rgb(planes) * np.asarray(wb)).mean(-1))), 1e-12)
+def real_frames(est, wb, rotate=180, gain=None):
+    """Linear RGB frames of a real capture for `ExposureFusion`: [T, 4, H, W] (or [4, H, W]) planes -> list of [H, W, 3], white-balanced,
+    turned by `rotate` degrees and scaled by `gain` (default: the median of the whole clip maps to 0.18)."""
+    est = est.reshape(-1, *est.shape[-3:])
+    lin = [np.rot90(planes_to_rgb(x) * np.asarray(wb), rotate // 90) for x in est]
+    gain = gain or 0.18 / max(float(np.median(np.stack(lin).mean(-1))), 1e-12)
+    return [x * gain for x in lin]
 
 
-def gamma_display(planes, wb, gain, ev=0.0, rotate=180):
-    """Display of the real captures: white balance, gain 2^EV, clip, gamma 1/2.2, rotation (degrees, multiple of 90)."""
-    v = np.clip(planes_to_rgb(planes) * np.asarray(wb) * gain * 2.0 ** ev, 0, 1) ** (1 / 2.2)
-    return np.rot90(v, rotate // 90)
+class ExposureFusion:
+    """Display of the real-capture videos: exposure fusion (Mertens-style well-exposedness weights, Laplacian-pyramid blending) of the
+    -4, -2, 0 and +2 EV gamma renderings, with the weights computed once from the temporal mean of the clip, so the tone map is fixed
+    over time and the video does not flicker. Frames are white-balanced, exposure-scaled [H, W, 3] linear RGB."""
+
+    EVS, LEVELS = (-4.0, -2.0, 0.0, 2.0), 6
+
+    def __init__(self, frames):
+        import cv2
+        self.cv2 = cv2
+        ref = np.mean(frames, 0)
+        ws = np.stack([np.exp(-((self._gamma(ref, e).mean(-1) - 0.5) ** 2) / (2 * 0.2 ** 2)) + 1e-6 for e in self.EVS])
+        ws /= ws.sum(0, keepdims=True)
+        self.wp = [self._gauss(np.ascontiguousarray(w).astype(np.float32)) for w in ws]
+
+    @staticmethod
+    def _gamma(lin, ev):
+        return (np.clip(lin * 2.0 ** ev, 0, 1) ** (1 / 2.2) * 255 + 0.5).astype(np.uint8).astype(np.float32) / 255
+
+    def _gauss(self, a):
+        p = [a]
+        for _ in range(self.LEVELS - 1):
+            p.append(self.cv2.pyrDown(p[-1]))
+        return p
+
+    def _lap(self, a):
+        g = self._gauss(a)
+        return [g[i] - self.cv2.pyrUp(g[i + 1], dstsize=g[i].shape[1::-1]) for i in range(self.LEVELS - 1)] + [g[-1]]
+
+    def __call__(self, lin):
+        out = None
+        for wp, e in zip(self.wp, self.EVS):
+            b = [lv * w[..., None] for lv, w in zip(self._lap(self._gamma(lin, e)), wp)]
+            out = b if out is None else [o + x for o, x in zip(out, b)]
+        r = out[-1]
+        for lv in reversed(out[:-1]):
+            r = self.cv2.pyrUp(r, dstsize=lv.shape[1::-1]) + lv
+        return np.clip(r, 0, 1)

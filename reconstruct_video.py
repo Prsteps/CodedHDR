@@ -10,8 +10,8 @@ Steps (one function each below):
                    (Eqs. 9-10), with a motion-uncertainty variance and the rejection of long readings the prediction cannot
                    explain; short readings keep the static term of Eq. 3; saturated readings are one-sided bounds (Eq. 4)
   3. solve         K = 64 noise levels from sigma = 1 to 0.02; at each level a prior step (the frozen diffusion denoiser, Eq. 7)
-                   and a data step (Adam on the likelihood plus beta_k ||x - x_prior||^2, Eq. 8), the noise shared by the frames;
-                   the data step also penalizes estimates that are periodic with the coding pattern (stripes on row pairs)
+                   and a data step (Adam on the likelihood plus (beta_k / 2) ||x - x_prior||^2, Eq. 8), the noise shared by the frames;
+                   the data step also penalizes estimates that are periodic with the coding pattern (such as stripes on row pairs)
 
 Input  (.npz): meas_u16 / meas_scale [T, 4, h, w] readings of the R, G1, G2, B planes (1 = saturation), amap [4, h, w] relative
                exposures, meta (frames, ratio, duty = long exposure / frame interval).
@@ -72,8 +72,8 @@ def initialize(meas, amap, wb, duty, dev):
     fills = np.stack([classical_fill(meas[t], (meas[t] < SAT_LEVEL) & (meas[t] > DARK_FLOOR), amap) for t in range(T)])
     peak = float(np.percentile(fills, 99.5))
     flows = raft_back_flows(np.stack([fill_image(meas[t], amap, wb, peak, SAT_LEVEL) for t in range(T)]), dev, down=(2, 2))
-    # J: one virtual frame per two pixels of the 99th-percentile motion during the long exposure, 8 to 48
-    n_sub = [int(np.clip(np.ceil(float(np.percentile(f.norm(dim=0).cpu().numpy(), 99)) * duty / 2.0), 8, 48)) for f in flows]
+    # J: one virtual frame per two pixels of the 99th-percentile motion during the long exposure
+    n_sub = [max(1, int(np.ceil(float(np.percentile(f.norm(dim=0).cpu().numpy(), 99)) * duty / 2.0))) for f in flows]
     return fills, flows, n_sub
 
 
@@ -136,7 +136,7 @@ def main():
         one.start_rejection()
 
     # 3. solver with the frozen ADM prior on 256 x 256 tiles
-    prior = DiffusionPrior(load_adm(dev)[0], batch=4, seed=args.seed, shared_noise=True)
+    prior = DiffusionPrior(load_adm(dev)[0], batch=4, seed=args.seed)
     t1 = time.time()
     x = solve(prior, lik, liks, z0, sign, parity_w, args)
 

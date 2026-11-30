@@ -4,7 +4,7 @@ Each reading of the coded frame has its own relative exposure a_p (1 = long, 1/r
 the input, which holds the coding pattern (the sample uses the zig-zag pattern of the Sony IMX378 in SME mode, exposure ratio
 rho = 64). The likelihood weights every reading by its inverse noise variance (Eq. 3) and treats saturated readings as one-sided
 bounds (Eq. 4), on the mu-law state of the frozen ImageNet diffusion prior. The solver alternates a prior step (the denoiser at
-noise level sigma_k, Eq. 7) and a data step (13 Adam steps on the likelihood plus beta_k ||x - x_prior||^2, Eq. 8) over K = 64
+noise level sigma_k, Eq. 7) and a data step (13 Adam steps on the likelihood plus (beta_k / 2) ||x - x_prior||^2, Eq. 8) over K = 64
 levels from sigma = 1 to 0.02 (beta_K = 3000).
 
 Input  (.npz): meas [4, H, W] readings of the R, G1, G2, B planes (1 = saturation), amap [4, H, W] relative exposures,
@@ -77,8 +77,7 @@ def main():
 
     # likelihood on the mu-law state of the prior
     bridge = MuLawBridge(MU * ratio / 64.0, 1.05 * ratio)
-    lik = CodedLikelihood(meas, amap, bridge, device=dev, sat_level=SAT_LEVEL, **noise, sat_taper=0.8,
-                          std_z_floor=0.003)
+    lik = CodedLikelihood(meas, amap, bridge, device=dev, sat_level=SAT_LEVEL, **noise)
 
     # initialization: readings divided by their exposure, the rest interpolated
     fill = classical_fill(meas, (meas < SAT_LEVEL) & (meas > DARK_FLOOR), amap).astype(np.float32)

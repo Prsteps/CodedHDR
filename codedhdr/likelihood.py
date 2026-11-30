@@ -66,8 +66,7 @@ class CodedLikelihood:
     """Negative log-likelihood of one coded frame and its gradient with respect to the state (single images)."""
 
     def __init__(self, meas: np.ndarray, amap: np.ndarray, bridge: MuLawBridge, device: torch.device | str = "cuda",
-                 sat_level: float = 0.98, sigma_read: float = 1e-4, shot_k: float = 1.5e-4, sat_taper: float = 0.8,
-                 std_z_floor: float = 3e-3):
+                 sat_level: float = 0.98, *, sigma_read: float, shot_k: float):
         """
         Args:
             meas: [4, h, w] readings, black subtracted, 1 = saturation.
@@ -75,39 +74,35 @@ class CodedLikelihood:
             bridge: the mu-law map of the state.
             sat_level: readings at or above y_c = sat_level are saturated (one-sided bounds).
             sigma_read, shot_k: read-noise std sigma_r and shot-noise gain kappa, in units of saturation.
-            sat_taper: readings between sat_taper and sat_level lose weight smoothly toward the saturation level.
-            std_z_floor: smallest noise std in the state, which bounds the weight of a reading.
         """
-        self.bridge, self.noise, self.std_z_floor = bridge, (sigma_read, shot_k), std_z_floor
+        self.bridge, self.noise = bridge, (sigma_read, shot_k)
         y = torch.as_tensor(meas, dtype=torch.float32, device=device)[None]
         self.a = torch.as_tensor(amap, dtype=torch.float32, device=device)[None]
         self.mask, self.sat = (y < sat_level).float(), (y >= sat_level).float()
         self.x_obs = y / self.a                                   # every reading divided by its exposure
         self.sr = torch.full_like(self.a, float(sigma_read))
-        self.taper = 1.0
-        if sat_taper > 0:
-            t = ((sat_level - y) / (sat_level - sat_taper)).clamp(0.0, 1.0)
-            self.taper = t.square()
         self.sat_level = float(sat_level)
-        # one-sided bound of a saturated reading, with the weight of a reading at the saturation level
-        xb = sat_level / self.a
-        self.z_lb = bridge.to_net(xb)
+        # one-sided bound b = y_c / a of a saturated reading (Eq. 4), with the weight of Eq. 3 evaluated at b
+        self.x_lb = sat_level / self.a
         std_b = torch.sqrt(self.sr ** 2 + shot_k * sat_level)
-        self.w_lb = 1.0 / ((std_b / self.a) * bridge.dz_dx(xb)).clamp(min=std_z_floor).square()
+        self.w_lb = (self.a / std_b).square()
 
     def gaussian_grad(self, x4: torch.Tensor) -> torch.Tensor:
-        """Eq. 3 on the [B, 4, h, w] plane state: Gauss-Newton gradient of the weighted squared residual of the unsaturated readings,
-        with the variance of the reading the model predicts."""
+        """Eq. 3 on the [B, 4, h, w] plane state: gradient of the weighted squared residual of the unsaturated readings. The
+        variance is evaluated at the current estimate (it is recomputed at every call, i.e. before every Adam step) and held fixed:
+        it is not differentiated."""
         x = self.bridge.to_linear(x4)
         slope = self.bridge.dz_dx(x)
         _, shot_k = self.noise
         std_y = torch.sqrt(self.sr**2 + shot_k * (self.a * x).clamp(min=0.0))
-        std_z = ((std_y / self.a) * slope).clamp(min=self.std_z_floor)
-        return self.mask * self.taper * (x - self.x_obs) * slope / std_z.square()
+        std_z = (std_y / self.a) * slope
+        return self.mask * (x - self.x_obs) * slope / std_z.square()
 
     def bound_grad(self, x4: torch.Tensor) -> torch.Tensor:
-        """Eq. 4: gradient of the quadratic hinge that pushes a saturated reading's prediction up to the saturation level."""
-        return -torch.relu(self.z_lb - x4) * self.sat * self.w_lb
+        """Eq. 4: gradient with respect to the state of the one-sided penalty w_b / 2 ReLU(b - x)^2 in linear radiance, which pushes
+        a saturated reading's prediction up to its bound."""
+        x = self.bridge.to_linear(x4)
+        return -torch.relu(self.x_lb - x) * self.sat * self.w_lb / self.bridge.dz_dx(x)
 
     def grad(self, x0: torch.Tensor) -> torch.Tensor:
         """Gradient with respect to the [1, 3, h, w] state."""
