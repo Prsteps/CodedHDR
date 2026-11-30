@@ -4,3 +4,4 @@ numpy>=2.0
 scipy>=1.13
 loguru>=0.7
 rawpy>=0.19
+pillow>=10

@@ -54,8 +54,12 @@ def main():
 
     os.makedirs(a.out, exist_ok=True)
     out = os.path.join(a.out, f"{a.scene}_f{a.f0}_n{a.n}.npz")
+    # display of the paper's real-capture figures (scripts/to_png.py): IMX378 white balance, gain to a median of 0.18, gamma 1/2.2
+    wb = json.load(open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sensors", "imx378.json")))
+    wb = wb["sensor_constants"]["CAMERA_WB"]
     info = dict(scene=a.scene, frames=frames, ratio=ratio, duty=duty, crop=[y0, x0, ch, cw], fps=meta["fps"],
-                camera="Sony IMX378, SME mode", orientation="stored frame (rotate by 180 degrees to view upright)")
+                camera="Sony IMX378, SME mode", orientation="stored frame (rotate by 180 degrees to view upright)",
+                display=dict(tonemap="gamma", white_balance=[wb[0], 1.0, wb[2]], ev=0.0, rotate=180))
     np.savez_compressed(out, meas_u16=np.rint(meas * 65535).astype(np.uint16), meas_scale=np.float32(65535), amap=amap,
                         meta=json.dumps(info))
     print(f"{out}: {meas.shape}, ratio {ratio:g}, duty {duty:.4f}, saturated long readings "

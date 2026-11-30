@@ -72,6 +72,22 @@ python reconstruct_video.py --input chunks/scene21_f41_n7.npz --out out_scene21
 `prepare_sme.py` normalizes the readings with the black and white levels of the dataset and uses the exposure ratio measured from the
 captured data. Chunks of 7 frames are a good size for a 24 GB GPU.
 
+## Viewing the results
+
+`scripts/to_png.py` renders a reconstruction with the display of the paper's figures. Simulated inputs use the Reinhard tone map
+with the colour matrix of the simulated camera and the statistics of the reference (Figs. 4 and 5); real captures use the camera
+white balance, an exposure gain, 2^EV and gamma 1/2.2, rotated upright (Fig. 6). The settings are stored in the input's metadata
+(`display`; `simulate_sihdr.py` and `prepare_sme.py` write them).
+
+```bash
+python scripts/to_png.py --est out_image/image_sihdr117_zigzag_8bit_hqs.npy --input samples/image_sihdr117_zigzag_8bit.npz --out png
+python scripts/to_png.py --est out_video_sim/video_sim_night_street_rowpair_hqs.npy --input samples/video_sim_night_street_rowpair.npz --out png --frames 6
+python scripts/to_png.py --est out_video_real/video_real_imx378_toy_gun_hqs.npy --input samples/video_real_imx378_toy_gun.npz --out png --ev 0 2
+```
+
+For simulated inputs it also writes the reference (`*_ref*.png`). `--frames` selects video frames and `--ev` the exposures of the
+real-capture display (the toy-gun panel of Fig. 6 is shown at +2 EV).
+
 ## Noise model
 
 All inputs, real and simulated, use the noise model calibrated on the Sony IMX378 (`sensors/imx378.json`: 2.62 e⁻/DN, read noise
@@ -93,8 +109,9 @@ codedhdr/likelihood.py     likelihood of the coded readings, mu-law state
 codedhdr/motion.py         optical flow and motion-aware likelihood (video)
 codedhdr/prior.py          frozen ADM prior
 codedhdr/initialization.py initial estimate from the readings
+codedhdr/isp.py            display of the paper's figures (tone maps)
 scripts/                   simulate_sihdr.py (SI-HDR -> coded frame), prepare_sme.py (SME video -> input chunk),
-                           evaluate.py (PSNR-PU and PSNR-μ against the reference)
+                           evaluate.py (PSNR-PU and PSNR-μ against the reference), to_png.py (reconstruction -> PNG)
 sensors/                   noise model of the Sony IMX378: imx378.json (12-bit RAW), imx378_8bit.json (8-bit readings)
 external/guided_diffusion  ADM network definition (MIT license)
 ```

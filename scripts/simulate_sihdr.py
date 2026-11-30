@@ -19,10 +19,14 @@ import argparse
 import glob
 import json
 import os
+import sys
 import zlib
 
 import numpy as np
 import rawpy
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from codedhdr.isp import cam_to_srgb_from_xyz  # noqa: E402
 
 # SI-HDR camera (Canon): white level of the RAW files
 WHITE = 15488.0
@@ -53,6 +57,14 @@ def center_crop(x, size=CROP):
     h, w = x.shape[-2:]
     y0, x0 = (h - size) // 2, (w - size) // 2
     return np.ascontiguousarray(x[..., y0:y0 + size, x0:x0 + size])
+
+
+def display_settings(path):
+    """Display of the paper's figures for this camera: the as-shot white balance and the colour matrix camera RGB -> linear sRGB."""
+    with rawpy.imread(path) as r:
+        cw = np.asarray(r.camera_whitebalance, np.float64)
+        xyz = np.asarray(r.rgb_xyz_matrix, np.float64)
+    return {"tonemap": "reinhard", "white_balance": [cw[0] / cw[1], 1.0, cw[2] / cw[1]], "cam_to_rgb": cam_to_srgb_from_xyz(xyz).tolist()}
 
 
 def merge(frames):
@@ -121,7 +133,8 @@ def main():
     gt, meas, amap, scale = simulate(irr, a.scene, a.ratio)
 
     meta = {"scene": f"SI-HDR scene {a.scene}", "pattern": "zigzag (Sony IMX378, SME mode)", "ratio": a.ratio,
-            "readings": "simulated coded frame, Sony IMX378 noise model, 8-bit, (raw - black) / (white - black)", "gt": "reference HDR radiance (camera RGB planes)"}
+            "readings": "simulated coded frame, Sony IMX378 noise model, 8-bit, (raw - black) / (white - black)", "gt": "reference HDR radiance (camera RGB planes)",
+            "display": display_settings(files[0])}
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     np.savez_compressed(a.out, meas=meas, amap=amap, gt=gt.astype(np.float16), meta=json.dumps(meta))
     sat = float((np.where(amap < 1, 0, meas) >= 0.98).mean())
