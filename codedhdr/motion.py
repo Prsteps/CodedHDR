@@ -106,9 +106,11 @@ class MotionLikelihood(CodedLikelihood):
 
     Long-reading variance: sensor noise plus the motion uncertainty (xi a d/2 sigma_u |grad y_hat|)^2 (Supp. Eq. E1), where xi =
     R / (R + tau^2) and R is the noise-normalized squared residual of the pixel's long readings. Rejection: once enabled
-    (`start_rejection`), long readings whose residual, alone or averaged over its 5 x 5 neighbourhood, exceeds tau_k^2 (allowing a flow error
-    of FLOW_TEST pixels) leave the data term; tau_k decreases geometrically from TAU_START to TAU over the levels (`set_level`) on
-    pixels whose long readings agree with the short ones at the start, and is TAU elsewhere.
+    (`start_rejection`), long readings whose residual, alone or averaged over its 5 x 5 neighbourhood, exceeds tau_k^2 leave the data
+    term; in this residual (and in xi), the motion-uncertainty term uses a flow error of FLOW_TEST pixels instead of sigma_u and the
+    larger of the gradients of the prediction and of the observed long readings, on moving pixels only. tau_k decreases geometrically
+    from TAU_START to TAU over the levels (`set_level`) on pixels whose long readings agree with the short ones at the start, and is
+    TAU elsewhere.
     """
 
     def __init__(self, meas: np.ndarray, amap: np.ndarray, bridge: MuLawBridge, flow: torch.Tensor, duty: float, n_sub: int,

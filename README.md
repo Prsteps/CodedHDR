@@ -24,7 +24,8 @@ export ADM_CKPT=$PWD/256x256_diffusion_uncond.pt
 ```
 
 The video code also uses RAFT optical flow from `torchvision`, whose weights are downloaded on first use. It compiles the prior with
-`torch.compile` (the first call takes a few minutes); `ADM_COMPILE=0` turns this off and gives the same result up to GPU rounding.
+`torch.compile` (the first call takes a few minutes); `ADM_COMPILE=0` turns this off. The metrics stay the same either way, but single
+pixels can differ, because GPU arithmetic is not deterministic; for the same reason, two runs on the same video are not bit-identical.
 
 ## Quick start: the three samples
 
@@ -52,7 +53,7 @@ python scripts/evaluate.py --est out_image/image_sihdr117_zigzag_8bit_hqs.npy --
 
 `simulate_sihdr.py` merges the five exposures into the reference HDR image, scales it, and synthesizes the long and short exposures
 (exposure ratio 64) with the noise model of the Sony IMX378 and an 8-bit quantizer on the zig-zag pattern. The noise is seeded by
-the scene name, so the image sample in `samples/` is exactly this output for scene 117.
+the scene name and the exposure ratio, so the image sample in `samples/` is exactly this output for scene 117.
 
 `evaluate.py` computes PSNR-PU and PSNR-μ as in the paper (the 99.9th percentile of the reference is mapped to 4000 cd/m² for PU21).
 For scene 117 it gives PSNR-PU 34.91 dB and PSNR-μ 41.91 dB. The simulated video sample also holds its reference
@@ -100,8 +101,9 @@ All inputs, real and simulated, use the noise model calibrated on the Sony IMX37
 
 ## Inputs and outputs
 
-Inputs store the readings of the R, G1, G2, B planes (1 = saturation) and an exposure map `amap` (1 long, 1/ratio short), so any
-coding pattern can be used. Outputs (`<input>_hqs.npy`) are linear camera radiance, scaled so that the long exposure saturates at 1.
+Inputs store the readings of the R, G1, G2, B planes (1 = saturation), as `meas` [4, H, W] for an image and as `meas_u16 / meas_scale`
+[T, 4, H, W] for a video, and an exposure map `amap` [4, H, W] (1 long, 1/ratio short), so any coding pattern can be used. Outputs
+(`<input>_hqs.npy`) are linear camera radiance, scaled so that the long exposure saturates at 1.
 
 ## Code
 
